@@ -10,6 +10,14 @@ import { familyStore } from '../state/familyStore';
 import { WordLadderPuzzle } from '../types';
 import { soundAudio } from '../utils/audio';
 import { getTodayDateKey } from '../utils/dailyClock';
+import { clearGameProgress, loadGameProgress, saveGameProgress } from '../utils/gameProgress';
+
+interface WordLadderSavedState {
+  startWord: string;
+  targetWord: string;
+  ladder: string[];
+  currentInput: string;
+}
 
 export class WordLadderGame {
   private container: HTMLElement;
@@ -31,8 +39,32 @@ export class WordLadderGame {
     this.puzzle = getDailyWordLadder(today);
     this.ladder = [this.puzzle.startWord];
 
+    const player = familyStore.getActivePlayer();
+    const saved = loadGameProgress<WordLadderSavedState>('wordLadder', player.id, today);
+    if (
+      saved &&
+      saved.startWord === this.puzzle.startWord &&
+      saved.targetWord === this.puzzle.targetWord &&
+      Array.isArray(saved.ladder) &&
+      saved.ladder.length > 0
+    ) {
+      this.ladder = saved.ladder;
+      this.currentInput = saved.currentInput || '';
+    }
+
     this.initKeyboard();
     this.render();
+  }
+
+  private saveProgress(): void {
+    if (this.isGameOver) return;
+    const player = familyStore.getActivePlayer();
+    saveGameProgress<WordLadderSavedState>('wordLadder', player.id, {
+      startWord: this.puzzle.startWord,
+      targetWord: this.puzzle.targetWord,
+      ladder: this.ladder,
+      currentInput: this.currentInput
+    });
   }
 
   private initKeyboard(): void {
@@ -57,6 +89,7 @@ export class WordLadderGame {
   }
 
   public destroy(): void {
+    this.saveProgress();
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler);
     }
@@ -132,6 +165,7 @@ export class WordLadderGame {
       this.errorMessage = 'Maximum 6 steps reached! Undo a step or reset to try another path.';
     }
 
+    this.saveProgress();
     this.render();
   }
 
@@ -141,6 +175,7 @@ export class WordLadderGame {
       this.currentInput = '';
       this.errorMessage = '';
       soundAudio.playButtonClick();
+      this.saveProgress();
       this.render();
     }
   }
@@ -151,6 +186,7 @@ export class WordLadderGame {
       this.currentInput = '';
       this.errorMessage = '';
       soundAudio.playButtonClick();
+      this.saveProgress();
       this.render();
     }
   }
@@ -166,6 +202,7 @@ export class WordLadderGame {
     this.finalScore = calculateLadderScore(steps);
 
     const player = familyStore.getActivePlayer();
+    clearGameProgress('wordLadder', player.id);
     familyStore.recordGameScore(player.id, 'wordLadder', this.finalScore);
 
     soundAudio.playVictory();

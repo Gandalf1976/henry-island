@@ -4,6 +4,14 @@ import { familyStore } from '../state/familyStore';
 import { LakeFoundWord } from '../types';
 import { soundAudio } from '../utils/audio';
 import { getDailyLakeWord, getTodayDateKey } from '../utils/dailyClock';
+import { clearGameProgress, loadGameProgress, saveGameProgress } from '../utils/gameProgress';
+
+interface LakeSavedState {
+  rootWord: string;
+  foundWords: LakeFoundWord[];
+  timeLeftSeconds: number;
+  hasFoundNineLetterBonus: boolean;
+}
 
 export class LakeGame {
   private container: HTMLElement;
@@ -29,6 +37,17 @@ export class LakeGame {
     const today = getTodayDateKey();
     this.rootWord = getDailyLakeWord(today);
 
+    const activePlayer = familyStore.getActivePlayer();
+    const saved = loadGameProgress<LakeSavedState>('lake', activePlayer.id, today);
+    if (saved && saved.rootWord === this.rootWord) {
+      this.foundWords = saved.foundWords || [];
+      this.timeLeftSeconds = typeof saved.timeLeftSeconds === 'number' ? saved.timeLeftSeconds : 120;
+      this.hasFoundNineLetterBonus = !!saved.hasFoundNineLetterBonus;
+      this.recalculateScore();
+    } else {
+      this.saveProgress();
+    }
+
     // Scramble letters
     this.scramble();
 
@@ -37,6 +56,7 @@ export class LakeGame {
       if (this.timeLeftSeconds > 0) {
         this.timeLeftSeconds--;
         if (this.timeLeftSeconds === 10) soundAudio.playWrong();
+        this.saveProgress();
         this.updateTimerDisplay();
       } else {
         this.finishGame();
@@ -70,7 +90,19 @@ export class LakeGame {
     this.render();
   }
 
+  private saveProgress(): void {
+    if (this.isGameOver) return;
+    const activePlayer = familyStore.getActivePlayer();
+    saveGameProgress<LakeSavedState>('lake', activePlayer.id, {
+      rootWord: this.rootWord,
+      foundWords: this.foundWords,
+      timeLeftSeconds: this.timeLeftSeconds,
+      hasFoundNineLetterBonus: this.hasFoundNineLetterBonus
+    });
+  }
+
   public destroy(): void {
+    this.saveProgress();
     if (this.timerInterval !== null) {
       clearInterval(this.timerInterval);
       this.timerInterval = null;
@@ -183,6 +215,7 @@ export class LakeGame {
     });
 
     this.recalculateScore();
+    this.saveProgress();
 
     this.clearInput();
     this.renderLilypads();
@@ -243,6 +276,7 @@ export class LakeGame {
 
     // Save to active player
     const activePlayer = familyStore.getActivePlayer();
+    clearGameProgress('lake', activePlayer.id);
     familyStore.recordGameScore(activePlayer.id, 'lake', this.score);
 
     this.render();

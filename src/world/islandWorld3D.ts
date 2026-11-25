@@ -131,7 +131,6 @@ export class IslandWorld3D {
   private playerMode: 'avatar' | 'sailboat_lake' | 'sailboat_ocean' = 'avatar';
   private sailboatGroup!: THREE.Group;
   private boatPennant?: THREE.Mesh;
-  private boatWakeTimer: number = 0;
 
   // Advent Calendar (24 doors, date-driven, shared by the family)
   private adventWallGroup!: THREE.Group;
@@ -3944,13 +3943,6 @@ export class IslandWorld3D {
             this.playerPos.z = 4 + Math.sin(angle) * 19.5;
           }
         }
-
-        // Water sounds while sailing
-        this.boatWakeTimer += delta;
-        if (this.boatWakeTimer > 0.8 && Math.random() < 0.3) {
-          playSound('waterSplash');
-          this.boatWakeTimer = 0;
-        }
       }
       // 3. SAILBOAT ON OPEN OCEAN MODE
       else if (this.playerMode === 'sailboat_ocean') {
@@ -3984,13 +3976,6 @@ export class IslandWorld3D {
           this.setPlayerMode('avatar');
           this.playerPos.y = 1.8;
           this.showCollectToast('🚶 Stepped ashore onto Henry Island!');
-        }
-
-        // Water sounds while sailing
-        this.boatWakeTimer += delta;
-        if (this.boatWakeTimer > 0.8 && Math.random() < 0.3) {
-          playSound('waterSplash');
-          this.boatWakeTimer = 0;
         }
       }
 

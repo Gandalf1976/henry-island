@@ -3,6 +3,14 @@ import { familyStore } from '../state/familyStore';
 import { QuizQuestion } from '../types';
 import { soundAudio } from '../utils/audio';
 import { getDailyQuizSet, getTodayDateKey } from '../utils/dailyClock';
+import { clearGameProgress, loadGameProgress, saveGameProgress } from '../utils/gameProgress';
+
+interface QuizSavedState {
+  currentIndex: number;
+  userAnswers: (number | null)[];
+  score: number;
+  timeLeftSeconds: number;
+}
 
 export class QuizGame {
   private container: HTMLElement;
@@ -14,6 +22,7 @@ export class QuizGame {
   private timerInterval: number | null = null;
   private isGameOver: boolean = false;
   private isAnsweringLocked: boolean = false;
+  private advanceTimeout: number | null = null;
   private onCloseCallback: () => void;
 
   constructor(container: HTMLElement, onClose: () => void) {
@@ -27,11 +36,23 @@ export class QuizGame {
     this.questions = getDailyQuizSet(today);
     this.userAnswers = Array(this.questions.length).fill(null);
 
+    const activePlayer = familyStore.getActivePlayer();
+    const saved = loadGameProgress<QuizSavedState>('quiz', activePlayer.id, today);
+    if (saved && Array.isArray(saved.userAnswers) && saved.userAnswers.length === this.questions.length) {
+      this.currentIndex = Math.min(Math.max(0, saved.currentIndex), this.questions.length - 1);
+      this.userAnswers = saved.userAnswers;
+      this.score = saved.score || 0;
+      this.timeLeftSeconds = typeof saved.timeLeftSeconds === 'number' ? saved.timeLeftSeconds : 90;
+    } else {
+      this.saveProgress();
+    }
+
     // 90-second timer countdown (+30s extension)
     this.timerInterval = window.setInterval(() => {
       if (this.timeLeftSeconds > 0) {
         this.timeLeftSeconds--;
         if (this.timeLeftSeconds === 10) soundAudio.playWrong();
+        this.saveProgress();
         this.updateTimerDisplay();
       } else {
         this.finishGame();
@@ -41,7 +62,30 @@ export class QuizGame {
     this.render();
   }
 
+  private saveProgress(overrideIndex?: number): void {
+    if (this.isGameOver) return;
+    const activePlayer = familyStore.getActivePlayer();
+    saveGameProgress<QuizSavedState>('quiz', activePlayer.id, {
+      currentIndex: overrideIndex !== undefined ? overrideIndex : this.currentIndex,
+      userAnswers: this.userAnswers,
+      score: this.score,
+      timeLeftSeconds: this.timeLeftSeconds
+    });
+  }
+
   public destroy(): void {
+    if (this.advanceTimeout !== null) {
+      clearTimeout(this.advanceTimeout);
+      this.advanceTimeout = null;
+      // If user closed mid-transition on the last question, record final score
+      if (!this.isGameOver && this.currentIndex + 1 >= this.questions.length) {
+        this.isGameOver = true;
+        const activePlayer = familyStore.getActivePlayer();
+        clearGameProgress('quiz', activePlayer.id);
+        familyStore.recordGameScore(activePlayer.id, 'quiz', this.score);
+      }
+    }
+    this.saveProgress();
     if (this.timerInterval !== null) {
       clearInterval(this.timerInterval);
       this.timerInterval = null;
@@ -73,11 +117,17 @@ export class QuizGame {
       }
     });
 
+    if (this.currentIndex + 1 < this.questions.length) {
+      this.saveProgress(this.currentIndex + 1);
+    }
+
     // Advance to next question after 900ms
-    setTimeout(() => {
+    this.advanceTimeout = window.setTimeout(() => {
+      this.advanceTimeout = null;
       this.isAnsweringLocked = false;
       if (this.currentIndex + 1 < this.questions.length) {
         this.currentIndex++;
+        this.saveProgress();
         this.render();
       } else {
         this.finishGame();
@@ -97,6 +147,7 @@ export class QuizGame {
 
     // Save to active player
     const activePlayer = familyStore.getActivePlayer();
+    clearGameProgress('quiz', activePlayer.id);
     familyStore.recordGameScore(activePlayer.id, 'quiz', this.score);
 
     this.render();

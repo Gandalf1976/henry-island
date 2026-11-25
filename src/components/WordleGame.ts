@@ -4,6 +4,15 @@ import { familyStore } from '../state/familyStore';
 import { WordleGuessEvaluation } from '../types';
 import { soundAudio } from '../utils/audio';
 import { getDailyWordleWord, getTodayDateKey } from '../utils/dailyClock';
+import { clearGameProgress, loadGameProgress, saveGameProgress } from '../utils/gameProgress';
+
+interface WordleSavedState {
+  secretWord: string;
+  guesses: string[];
+  evaluations: WordleGuessEvaluation[][];
+  letterStatuses: Record<string, 'correct' | 'present' | 'absent'>;
+  currentInput: string;
+}
 
 export class WordleGame {
   private container: HTMLElement;
@@ -32,6 +41,15 @@ export class WordleGame {
     this.validGuessesSet = lists.guesses;
     this.secretWord = getDailyWordleWord(today, lists.answers);
 
+    const activePlayer = familyStore.getActivePlayer();
+    const saved = loadGameProgress<WordleSavedState>('wordle', activePlayer.id, today);
+    if (saved && saved.secretWord === this.secretWord) {
+      this.guesses = saved.guesses || [];
+      this.evaluations = saved.evaluations || [];
+      this.letterStatuses = saved.letterStatuses || {};
+      this.currentInput = saved.currentInput || '';
+    }
+
     // Setup keyboard listener
     this.keydownHandler = (e: KeyboardEvent) => {
       if (this.isGameOver) return;
@@ -54,7 +72,20 @@ export class WordleGame {
     this.render();
   }
 
+  private saveProgress(): void {
+    if (this.isGameOver) return;
+    const activePlayer = familyStore.getActivePlayer();
+    saveGameProgress<WordleSavedState>('wordle', activePlayer.id, {
+      secretWord: this.secretWord,
+      guesses: this.guesses,
+      evaluations: this.evaluations,
+      letterStatuses: this.letterStatuses,
+      currentInput: this.currentInput
+    });
+  }
+
   public destroy(): void {
+    this.saveProgress();
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler);
     }
@@ -97,6 +128,7 @@ export class WordleGame {
     if (this.currentInput.length < 5) {
       this.currentInput += char;
       soundAudio.playButtonClick();
+      this.saveProgress();
       this.render();
     }
   }
@@ -105,6 +137,7 @@ export class WordleGame {
     if (this.currentInput.length > 0) {
       this.currentInput = this.currentInput.slice(0, -1);
       soundAudio.playButtonClick();
+      this.saveProgress();
       this.render();
     }
   }
@@ -154,6 +187,7 @@ export class WordleGame {
       confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
 
       const activePlayer = familyStore.getActivePlayer();
+      clearGameProgress('wordle', activePlayer.id);
       familyStore.recordGameScore(activePlayer.id, 'wordle', this.score);
     } else if (this.guesses.length >= this.maxAttempts) {
       this.isGameOver = true;
@@ -162,9 +196,11 @@ export class WordleGame {
       soundAudio.playWrong();
 
       const activePlayer = familyStore.getActivePlayer();
+      clearGameProgress('wordle', activePlayer.id);
       familyStore.recordGameScore(activePlayer.id, 'wordle', 0);
     } else {
       soundAudio.playWordleReveal('present');
+      this.saveProgress();
     }
 
     this.render();

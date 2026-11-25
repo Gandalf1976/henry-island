@@ -1,6 +1,7 @@
 import confetti from 'canvas-confetti';
 import { familyStore } from '../state/familyStore';
 import { soundAudio } from '../utils/audio';
+import { clearGameProgress, loadGameProgress, saveGameProgress } from '../utils/gameProgress';
 import { generateTarget24Puzzle, safeEvaluateMath } from '../utils/target24Solver';
 
 interface NumberTile {
@@ -17,6 +18,18 @@ interface RoundRecord {
   value: number | null;
   sampleSolution: string;
   solved: boolean;
+  usedAllFive: boolean;
+}
+
+interface Target24SavedState {
+  currentRound: number;
+  roundResults: RoundRecord[];
+  targetNumbers: number[];
+  targetValue: number;
+  sampleSolution: string;
+  formulaTokens: { id: string; text: string; tileId?: number }[];
+  timeLeftSeconds: number;
+  isRoundLocked: boolean;
 }
 
 export class Target24Game {
@@ -43,8 +56,65 @@ export class Target24Game {
   constructor(container: HTMLElement, onClose: () => void) {
     this.container = container;
     this.onCloseCallback = onClose;
-    this.startRound(1);
+    const activePlayer = familyStore.getActivePlayer();
+    const saved = loadGameProgress<Target24SavedState>('target24', activePlayer.id);
+    if (saved && saved.targetNumbers?.length === 5 && saved.currentRound >= 1 && saved.currentRound <= this.maxRounds) {
+      this.currentRound = saved.currentRound;
+      this.roundResults = saved.roundResults || [];
+      this.targetNumbers = saved.targetNumbers;
+      this.targetValue = saved.targetValue;
+      this.sampleSolution = saved.sampleSolution;
+      this.formulaTokens = saved.formulaTokens || [];
+      this.timeLeftSeconds = typeof saved.timeLeftSeconds === 'number' ? saved.timeLeftSeconds : 90;
+      this.isRoundLocked = !!saved.isRoundLocked;
+
+      const usedIds = new Set(this.formulaTokens.filter(t => t.tileId !== undefined).map(t => t.tileId));
+      this.numberTiles = this.targetNumbers.map((val, idx) => ({
+        id: idx,
+        value: val,
+        used: usedIds.has(idx)
+      }));
+
+      if (!this.isRoundLocked) {
+        this.startTimer();
+      }
+      this.render();
+    } else {
+      this.startRound(1);
+    }
     this.setupKeyboard();
+  }
+
+  private saveProgress(): void {
+    if (this.isGameComplete) return;
+    const activePlayer = familyStore.getActivePlayer();
+    saveGameProgress<Target24SavedState>('target24', activePlayer.id, {
+      currentRound: this.currentRound,
+      roundResults: this.roundResults,
+      targetNumbers: this.targetNumbers,
+      targetValue: this.targetValue,
+      sampleSolution: this.sampleSolution,
+      formulaTokens: this.formulaTokens,
+      timeLeftSeconds: this.timeLeftSeconds,
+      isRoundLocked: this.isRoundLocked
+    });
+  }
+
+  private startTimer(): void {
+    if (this.timerInterval !== null) {
+      clearInterval(this.timerInterval);
+      this.timerInterval = null;
+    }
+    this.timerInterval = window.setInterval(() => {
+      if (this.timeLeftSeconds > 0) {
+        this.timeLeftSeconds--;
+        if (this.timeLeftSeconds === 15) soundAudio.playWrong();
+        this.saveProgress();
+        this.updateTimerDisplay();
+      } else {
+        this.lockInCurrentRound();
+      }
+    }, 1000);
   }
 
   private startRound(roundNum: number): void {
@@ -52,11 +122,6 @@ export class Target24Game {
     this.isRoundLocked = false;
     this.timeLeftSeconds = 90;
     this.formulaTokens = [];
-
-    if (this.timerInterval !== null) {
-      clearInterval(this.timerInterval);
-      this.timerInterval = null;
-    }
 
     const puzzle = generateTarget24Puzzle();
     this.targetNumbers = puzzle.numbers;
@@ -69,17 +134,8 @@ export class Target24Game {
       used: false
     }));
 
-    // Start 90s countdown for this round
-    this.timerInterval = window.setInterval(() => {
-      if (this.timeLeftSeconds > 0) {
-        this.timeLeftSeconds--;
-        if (this.timeLeftSeconds === 15) soundAudio.playWrong();
-        this.updateTimerDisplay();
-      } else {
-        this.lockInCurrentRound();
-      }
-    }, 1000);
-
+    this.saveProgress();
+    this.startTimer();
     this.render();
   }
 
@@ -114,6 +170,7 @@ export class Target24Game {
   }
 
   public destroy(): void {
+    this.saveProgress();
     if (this.timerInterval !== null) {
       clearInterval(this.timerInterval);
       this.timerInterval = null;
@@ -135,6 +192,7 @@ export class Target24Game {
     });
 
     soundAudio.playButtonClick();
+    this.saveProgress();
     this.renderFormulaArea();
     this.renderTilesArea();
   }
@@ -145,6 +203,7 @@ export class Target24Game {
       text: op
     });
     soundAudio.playButtonClick();
+    this.saveProgress();
     this.renderFormulaArea();
   }
 
@@ -155,6 +214,7 @@ export class Target24Game {
       if (tile) tile.used = false;
     }
     soundAudio.playButtonClick();
+    this.saveProgress();
     this.renderFormulaArea();
     this.renderTilesArea();
   }
@@ -169,6 +229,7 @@ export class Target24Game {
     this.numberTiles.forEach(t => (t.used = false));
     this.formulaTokens = [];
     soundAudio.playButtonClick();
+    this.saveProgress();
     this.renderFormulaArea();
     this.renderTilesArea();
   }
@@ -191,6 +252,7 @@ export class Target24Game {
     const calculatedVal = evalRes.ok && evalRes.value !== undefined ? evalRes.value : null;
 
     const solved = calculatedVal !== null && Math.abs(calculatedVal - this.targetValue) < 1e-5;
+    const usedAllFive = solved && this.numberTiles.length === 5 && this.numberTiles.every(t => t.used);
 
     const roundRecord: RoundRecord = {
       round: this.currentRound,
@@ -199,7 +261,8 @@ export class Target24Game {
       formula: formulaStr,
       value: calculatedVal,
       sampleSolution: this.sampleSolution,
-      solved
+      solved,
+      usedAllFive
     };
     this.roundResults.push(roundRecord);
 
@@ -214,22 +277,23 @@ export class Target24Game {
     if (this.currentRound >= this.maxRounds) {
       this.isGameComplete = true;
       const solvedCount = this.roundResults.filter(r => r.solved).length;
+      const bonusCount = this.roundResults.filter(r => r.solved && r.usedAllFive).length;
 
-      // Scoring: 4 points per correct game, 15 points if all 3 correct!
-      if (solvedCount === 3) {
-        this.finalScore = 15;
-      } else {
-        this.finalScore = solvedCount * 4;
-      }
+      // Scoring: 4 points per correct game (15 points if all 3 correct!) + 2 bonus points per game using all 5 numbers
+      const baseScore = solvedCount === 3 ? 15 : solvedCount * 4;
+      this.finalScore = baseScore + bonusCount * 2;
 
-      // Record daily score
+      // Record daily score & clear saved in-progress state
       const activePlayer = familyStore.getActivePlayer();
+      clearGameProgress('target24', activePlayer.id);
       familyStore.recordGameScore(activePlayer.id, 'target24', this.finalScore);
 
       if (this.finalScore >= 12) {
         soundAudio.playVictory();
         confetti({ particleCount: 120, spread: 80, origin: { y: 0.6 } });
       }
+    } else {
+      this.saveProgress();
     }
 
     this.render();
@@ -293,9 +357,19 @@ export class Target24Game {
       if (evalRes.ok && evalRes.value !== undefined) {
         const rounded = Math.round(evalRes.value * 100) / 100;
         const diff = Math.abs(rounded - this.targetValue);
+        const allFiveUsed = this.numberTiles.length === 5 && this.numberTiles.every(t => t.used);
         previewEl.innerHTML = `Current Total = <span class="text-lg font-black ${
           diff < 0.01 ? 'text-amber-300 animate-pulse' : diff <= 2 ? 'text-emerald-300' : 'text-sky-200'
-        }">${rounded}</span> ${diff < 0.01 ? `🎯 TARGET HIT (${this.targetValue})!` : ''}`;
+        }">${rounded}</span> ${
+          diff < 0.01
+            ? `🎯 TARGET HIT (${this.targetValue})${allFiveUsed ? ' +2 🌟 ALL 5 NUMBERS!' : ''}!`
+            : ''
+        }`;
+      } else if (
+        evalRes.error === 'Missing operator between numbers' ||
+        evalRes.error === 'Must use at least one operator (+, −, ×, ÷)'
+      ) {
+        previewEl.innerHTML = `<span class="text-amber-300">⚠️ ${evalRes.error}</span>`;
       } else {
         previewEl.textContent = 'Building sum...';
       }
@@ -342,7 +416,7 @@ export class Target24Game {
               <span class="text-3xl">🎯</span>
               <div>
                 <h3 class="text-lg sm:text-xl font-black text-amber-300">Henry Target 24</h3>
-                <p class="text-[11px] sm:text-xs text-sky-200">3 puzzles • hit the random target (3–99) • 4 pts each (15 pts if all 3 correct!)</p>
+                <p class="text-[11px] sm:text-xs text-sky-200">3 puzzles • 4 pts each (15 pts if all 3!) • +2 bonus pts/game for using all 5 numbers</p>
               </div>
             </div>
             <button id="close-t24-btn" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white font-bold flex items-center justify-center transition">✕</button>
@@ -402,7 +476,7 @@ export class Target24Game {
                     </div>
                     <div class="text-right">
                       <span class="px-2 py-0.5 rounded font-black text-[10px] ${r.solved ? 'bg-emerald-900 text-emerald-300 border border-emerald-500' : 'bg-rose-950 text-rose-300 border border-rose-600'}">
-                        ${r.solved ? '🎯 +4 pts' : '0 pts'}
+                        ${r.solved ? `🎯 +4 pts${r.usedAllFive ? ' (+2 🌟)' : ''}` : '0 pts'}
                       </span>
                     </div>
                   </div>
@@ -412,7 +486,7 @@ export class Target24Game {
 
                 <div class="pt-1 flex justify-between items-center text-sm font-black">
                   <span class="text-white">Daily Target Score:</span>
-                  <span class="text-amber-300 text-lg font-black">${this.finalScore} / 15 pts</span>
+                  <span class="text-amber-300 text-lg font-black">${this.finalScore} / 21 pts</span>
                 </div>
               </div>
 
@@ -456,7 +530,7 @@ export class Target24Game {
                 <div class="border-t border-white/10 pt-1.5 flex justify-between items-center text-sm font-black">
                   <span class="text-white">Puzzle ${this.currentRound} Result:</span>
                   <span class="${currentRecord.solved ? 'text-emerald-400' : 'text-rose-400'} font-black">
-                    ${currentRecord.solved ? `🎯 Solved to ${currentRecord.target}! (+4 pts)` : `Not ${currentRecord.target} (0 pts)`}
+                    ${currentRecord.solved ? `🎯 Solved to ${currentRecord.target}! (+4 pts${currentRecord.usedAllFive ? ' +2 🌟 All 5!' : ''})` : `Not ${currentRecord.target} (0 pts)`}
                   </span>
                 </div>
               </div>
@@ -488,7 +562,7 @@ export class Target24Game {
                   🎯 Target: ${this.targetValue}
                 </span>
                 <div class="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400 text-amber-300 text-[10px] font-bold">
-                  Hit it = 4 pts
+                  4 pts (+2 if all 5 used)
                 </div>
               </div>
             </div>

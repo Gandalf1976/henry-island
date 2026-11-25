@@ -2,6 +2,7 @@ import { AVATAR_ROSTER, DEFAULT_FAMILY_MEMBERS } from '../data/avatars';
 import { BulletinMessage, GameType, PlayerProfile, PlayerScoreStats } from '../types';
 import { getTodayDateKey, getYesterdayDateKey, isRaceClosedForDate, isRaceOpenForDate } from '../utils/dailyClock';
 import { ADVENT_START, getDoor, adventDayFor, ADVENT_COSMETICS, AdventDoor } from '../data/advent';
+import { clearAllGameProgressForPlayer } from '../utils/gameProgress';
 
 const STORAGE_KEY = 'henry_island_family_data_v1';
 const ACTIVE_PLAYER_KEY = 'henry_island_active_player_id';
@@ -616,6 +617,7 @@ class FamilyStore {
       dayRecord.raceLocked = false;
     }
 
+    clearAllGameProgressForPlayer(active.id, dateKey);
     this.notify();
     return true;
   }

@@ -158,12 +158,20 @@ export function generateTarget24Puzzle(): Target24Solution {
  */
 export function safeEvaluateMath(expression: string): { ok: boolean; value?: number; error?: string } {
   // Normalize symbols
-  const expr = expression
+  const normalized = expression
     .replace(/×/g, '*')
     .replace(/÷/g, '/')
     .replace(/−/g, '-')
-    .replace(/\s+/g, '');
+    .trim();
 
+  if (!normalized) return { ok: false, error: 'Empty formula' };
+
+  // Prevent adjacent numbers separated by whitespace from concatenating (e.g. "2 4" -> "24")
+  if (/[0-9]\s+[0-9]/.test(normalized)) {
+    return { ok: false, error: 'Missing operator between numbers' };
+  }
+
+  const expr = normalized.replace(/\s+/g, '');
   if (!expr) return { ok: false, error: 'Empty formula' };
 
   // Tokenize
@@ -184,6 +192,11 @@ export function safeEvaluateMath(expression: string): { ok: boolean; value?: num
     } else {
       return { ok: false, error: `Invalid character: ${ch}` };
     }
+  }
+
+  // Require at least one arithmetic operator (+, -, *, /)
+  if (!tokens.some(t => ['+', '-', '*', '/'].includes(t))) {
+    return { ok: false, error: 'Must use at least one operator (+, −, ×, ÷)' };
   }
 
   // Shunting-yard (Infix -> RPN)
