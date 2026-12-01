@@ -11,11 +11,10 @@ import { getTodayDateKey } from '../utils/dailyClock';
  * transforms the island day by day and a big finale on the last day.
  *
  * DATE-DRIVEN: the calendar runs for ADVENT_DAYS days starting at ADVENT_START.
- * Testing starts 7 Nov (runs 7–30 Nov); flip ADVENT_START to '2026-12-01' for
- * the real December run. Changing the start date auto-resets every player's
+ * Runs 1–24 December 2026. Changing the start date auto-resets every player's
  * opened state (they opt into a new "session").
  */
-export const ADVENT_START = '2026-11-07'; // ← set to '2026-12-01' for the real run
+export const ADVENT_START = '2026-12-01';
 export const ADVENT_DAYS = 24;
 
 function dateKeyToOrdinal(key: string): number {

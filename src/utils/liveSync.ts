@@ -26,7 +26,7 @@ import { playSound } from './audio';
  * topic starts with an empty cache, so stale score broadcasts from the old
  * topic can never re-inflate a reset roster. Rotate v4 -> v5 -> ... as needed.
  */
-const SYNC_TOPIC = 'henry_island_gandalf1976_v4';
+const SYNC_TOPIC = 'henry_island_gandalf1976_v5';
 const NTFY_BASE = 'https://ntfy.sh/' + SYNC_TOPIC;
 
 // ntfy.sh stores messages larger than 4096 bytes as expiring attachments.
@@ -198,9 +198,9 @@ function buildCompactPayload(
       ts: p.totalScore || 0,
       st: p.streak || 0,
       ld: p.lastPlayedDate || '',
-      ao: p.adventOpened || 0,
-      as: p.adventSession || '',
-      au: p.adventUnlocked || 0,
+      ...(p.adventOpened ? { ao: p.adventOpened } : {}),
+      ...(p.adventSession ? { as: p.adventSession } : {}),
+      ...(p.adventUnlocked ? { au: p.adventUnlocked } : {}),
       ...(p.adventCosmetic ? { ac: p.adventCosmetic } : {}),
       h
     };
@@ -622,6 +622,8 @@ class LiveSyncManager {
     if (bodyStr.length > MAX_INLINE) bodyStr = build(3, 5, true);
     if (bodyStr.length > MAX_INLINE) bodyStr = build(2, 3, true);
     if (bodyStr.length > MAX_INLINE) bodyStr = build(2, 3, false);
+    if (bodyStr.length > MAX_INLINE) bodyStr = build(1, 2, false);
+    if (bodyStr.length > MAX_INLINE) bodyStr = build(1, 0, false);
 
     payload = JSON.parse(bodyStr) as LiveSyncPayload;
     void payload; // (parsed only for clarity; bodyStr is what gets sent)

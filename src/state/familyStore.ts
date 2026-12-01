@@ -10,6 +10,7 @@ const DEVICE_LOCK_KEY = 'henry_island_device_player_id';
 const MESSAGES_KEY = 'henry_island_bulletin_messages_v1';
 const LAST_READ_MSG_KEY = 'henry_island_last_read_msg_ts';
 const DELETED_KEY = 'henry_island_deleted_players_v1';
+const LAUNCH_RESET_KEY = 'henry_island_launch_reset_2026_12_01';
 // Deletion tombstones stay on the sync wire for 30 days (ntfy re-delivers
 // old broadcasts — without a tombstone a removed player would come back).
 const TOMBSTONE_SYNC_WINDOW = 30 * 24 * 3600 * 1000;
@@ -165,6 +166,37 @@ class FamilyStore {
       console.warn('Failed to load bulletin messages:', e);
     }
 
+    // One-time December 1st launch reset: zero all score history & advent state
+    // so everyone starts fresh from scratch.
+    let launchResetApplied = false;
+    try {
+      if (!localStorage.getItem(LAUNCH_RESET_KEY)) {
+        for (const p of this.players) {
+          p.totalScore = 0;
+          p.streak = 0;
+          p.lastPlayedDate = '';
+          p.history = {};
+          p.adventSession = ADVENT_START;
+          p.adventOpened = 0;
+          p.adventUnlocked = 0;
+          p.adventCosmetic = '';
+        }
+        // Clear any stale in-progress game saves or yesterday popup flags
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && (k.startsWith('henry_island_progress_') || k === 'henry_island_yesterday_popup_seen_date')) {
+            keysToRemove.push(k);
+          }
+        }
+        keysToRemove.forEach((k) => localStorage.removeItem(k));
+        localStorage.setItem(LAUNCH_RESET_KEY, '1');
+        launchResetApplied = true;
+      }
+    } catch (e) {
+      console.warn('Launch reset check failed:', e);
+    }
+
     // Reset advent state for any player on a stale calendar session.
     let adventChanged = false;
     for (const p of this.players) {
@@ -180,7 +212,7 @@ class FamilyStore {
     // Prune ghost players accumulated by duplicate cross-device adds
     this.pruneGhostPlayers();
 
-    if (adventChanged) this.save();
+    if (adventChanged || launchResetApplied) this.save();
 
     // Default sample holiday welcome message if empty
     if (this.messages.length === 0) {
