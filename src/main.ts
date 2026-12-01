@@ -1,5 +1,6 @@
 import { AdventModal } from './components/AdventModal';
 import { AvatarModal } from './components/AvatarModal';
+import { ChristmasSplashModal, isChristmasDay } from './components/ChristmasSplashModal';
 import { ClosedModal } from './components/ClosedModal';
 import { DevicePlayerSelectModal } from './components/DevicePlayerSelectModal';
 import { GuideModal } from './components/GuideModal';
@@ -42,7 +43,7 @@ if (typeof window !== 'undefined' && 'caches' in window) {
 // Build tag: changes the bundle content on each deploy so Vite emits a fresh
 // asset hash — device caches holding a stale index.html can't 404 on a
 // replaced asset and get the new island immediately.
-(window as { __HENRY_BUILD__?: string }).__HENRY_BUILD__ = '2026-12-01-1';
+(window as { __HENRY_BUILD__?: string }).__HENRY_BUILD__ = '2026-12-01-2';
 
 class App {
   private world: IslandWorld3D;
@@ -106,18 +107,28 @@ class App {
     this.setupUI();
     this.setupJoystick();
 
-    // 4. Prompt device player selection once initial cloud sync has arrived
-    // (so family roster like Dylan, Sophia, Oliver is already populated instead of template defaults).
-    liveSyncManager.whenReady(1800).then(() => {
-      if (!familyStore.isDeviceLocked()) {
-        new DevicePlayerSelectModal(() => {
-          this.updateHeaderBadge();
+    // 4. Show Christmas Day splash screen on 25th December (or ?christmas=1),
+    // then prompt device player selection once initial cloud sync has arrived.
+    const runStartupPrompts = () => {
+      liveSyncManager.whenReady(1800).then(() => {
+        if (!familyStore.isDeviceLocked()) {
+          new DevicePlayerSelectModal(() => {
+            this.updateHeaderBadge();
+            this.checkAndShowPreviousDayModal();
+          }).show();
+        } else {
           this.checkAndShowPreviousDayModal();
-        }).show();
-      } else {
-        this.checkAndShowPreviousDayModal();
-      }
-    });
+        }
+      });
+    };
+
+    if (isChristmasDay()) {
+      new ChristmasSplashModal(() => {
+        runStartupPrompts();
+      }).show();
+    } else {
+      runStartupPrompts();
+    }
   }
 
   private setupUI(): void {
