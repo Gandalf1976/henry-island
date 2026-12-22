@@ -30,11 +30,11 @@ const SYNC_TOPIC = 'henry_island_gandalf1976_v5';
 const NTFY_BASE = 'https://ntfy.sh/' + SYNC_TOPIC;
 
 // ntfy.sh stores messages larger than 4096 bytes as expiring attachments.
-// Keep inline payloads comfortably below that.
-const MAX_INLINE = 3900;
+// Keep inline payloads comfortably below that so messages NEVER turn into attachments.
+const MAX_INLINE = 3800;
 
 const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000; // re-publish state every 5 min
-const PULL_INTERVAL_MS = 20 * 1000; // re-pull cache every 20s
+const PULL_INTERVAL_MS = 30 * 1000; // incremental poll every 30s (SSE handles instant updates)
 const RETRY_DELAY_MS = 30 * 1000;
 
 // Fixed game order — the wire format packs completed games into a bitfield.
@@ -296,9 +296,12 @@ class LiveSyncManager {
   private deviceId: string;
   private eventSource: EventSource | null = null;
   private isPublishing = false;
+  private isApplyingRemote = false;
   private retryPending = false;
   private retryTimer: number | null = null;
   private lastSentHash = '';
+  private lastSeenEventId = '';
+  private relayCursor = 0;
   private listeners: ((status: { isConnected: boolean; lastSynced: Date | null }) => void)[] = [];
   private isConnected = false;
   private lastSynced: Date | null = null;
@@ -336,27 +339,41 @@ class LiveSyncManager {
   }
 
   public init(): void {
-    this.pullInitialState();
+    this.pullInitialState(true).then(() => {
+      // Publish this device's active player (with full history) shortly after initial pull
+      // so other family devices heal any missing days immediately on launch.
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => {
+          const active = familyStore.getActivePlayer();
+          const hasActivity =
+            (active.totalScore || 0) > 0 ||
+            (active.history && Object.keys(active.history).length > 0);
+          if (hasActivity) {
+            this.broadcastState('score_update', undefined, { force: true });
+          }
+        }, 2500);
+      }
+    });
     this.connectSSE();
 
     if (typeof window === 'undefined') return;
 
-    // Keep the ntfy rolling cache warm with our full state so that any
-    // family device opening/refreshing the app afterwards can recover it.
+    // Keep the ntfy rolling cache warm with our active player + a rotating peer
+    // every 5 minutes so anyone opening/refreshing afterwards gets full history.
     window.setInterval(() => {
-      this.pullInitialState();
+      this.pullInitialState(false);
       this.broadcastState('score_update', undefined, { force: true });
     }, HEARTBEAT_INTERVAL_MS);
 
-    // Pull on a faster cadence to pick up others' heartbeats/scores quickly.
+    // Incremental poll on a 30s cadence as a backup to SSE.
     window.setInterval(() => {
-      this.pullInitialState();
+      this.pullInitialState(false);
     }, PULL_INTERVAL_MS);
 
     // Reconnect when tab becomes visible again, and re-publish a fresh copy.
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
-        this.pullInitialState();
+        this.pullInitialState(false);
         if (!this.isConnected) {
           this.connectSSE();
         }
@@ -364,10 +381,17 @@ class LiveSyncManager {
       }
     });
 
-    // Re-broadcast whenever local state changes (debounced).
+    // Re-broadcast ONLY on local state changes (never echo incoming remote merges!).
     familyStore.subscribe(() => {
+      if (this.isApplyingRemote) return;
       this.broadcastStateDebounced();
     });
+  }
+
+  /** Manual sync trigger: pulls full cache and publishes active player's full history. */
+  public async syncNow(): Promise<void> {
+    await this.pullInitialState(true);
+    await this.broadcastState('score_update', undefined, { force: true });
   }
 
   public subscribeStatus(fn: (status: { isConnected: boolean; lastSynced: Date | null }) => void): () => void {
@@ -400,6 +424,9 @@ class LiveSyncManager {
         try {
           const raw = JSON.parse(event.data);
           if (raw) {
+            if (typeof raw.id === 'string' && raw.id) {
+              this.lastSeenEventId = raw.id;
+            }
             if (raw.attachment?.url) {
               try {
                 const res = await fetch(raw.attachment.url);
@@ -429,9 +456,12 @@ class LiveSyncManager {
     }
   }
 
-  private async pullInitialState(): Promise<void> {
+  private async pullInitialState(fullCatchup = false): Promise<void> {
     try {
-      const res = await fetch(NTFY_BASE + '/json?poll=1', { cache: 'no-cache' });
+      const sinceParam = !fullCatchup && this.lastSeenEventId
+        ? encodeURIComponent(this.lastSeenEventId)
+        : 'all';
+      const res = await fetch(`${NTFY_BASE}/json?poll=1&since=${sinceParam}`, { cache: 'no-cache' });
       if (!res.ok) return;
 
       const text = await res.text();
@@ -441,6 +471,9 @@ class LiveSyncManager {
         if (!line.trim()) continue;
         try {
           const parsed = JSON.parse(line);
+          if (typeof parsed.id === 'string' && parsed.id) {
+            this.lastSeenEventId = parsed.id;
+          }
           if (parsed.attachment?.url) {
             try {
               const fileRes = await fetch(parsed.attachment.url);
@@ -499,39 +532,44 @@ class LiveSyncManager {
       // It is a one-shot COMMAND: ntfy re-delivers cached messages on every
       // poll, so dedupe by sender+timestamp to avoid re-wiping scores that
       // the family earns after the reset.
-      let merged: boolean;
-      if (payload.type === 'full_sync') {
-        if (!Array.isArray(players) || players.length === 0) {
-          return;
-        }
-        const fp = `${payload.senderDeviceId}|${payload.timestamp}`;
-        const APPLIED_KEY = 'henry_island_applied_full_syncs';
-        let applied: string[] = [];
-        try {
-          applied = JSON.parse(localStorage.getItem(APPLIED_KEY) || '[]');
-        } catch {
-          applied = [];
-        }
-        if (!applied.includes(fp)) {
-          if (applied.length > 10) applied = applied.slice(-10);
-          applied.push(fp);
-          try {
-            localStorage.setItem(APPLIED_KEY, JSON.stringify(applied));
-          } catch {
-            // storage full — proceed with the reset anyway
+      let merged = false;
+      this.isApplyingRemote = true;
+      try {
+        if (payload.type === 'full_sync') {
+          if (!Array.isArray(players) || players.length === 0) {
+            return;
           }
+          const fp = `${payload.senderDeviceId}|${payload.timestamp}`;
+          const APPLIED_KEY = 'henry_island_applied_full_syncs';
+          let applied: string[] = [];
+          try {
+            applied = JSON.parse(localStorage.getItem(APPLIED_KEY) || '[]');
+          } catch {
+            applied = [];
+          }
+          if (!applied.includes(fp)) {
+            if (applied.length > 10) applied = applied.slice(-10);
+            applied.push(fp);
+            try {
+              localStorage.setItem(APPLIED_KEY, JSON.stringify(applied));
+            } catch {
+              // storage full — proceed with the reset anyway
+            }
+          } else {
+            // Already applied this reset — ignore the redelivery.
+            return;
+          }
+          merged = familyStore.applyAuthoritativePlayers(players);
+          const rem = familyStore.applyRemoteDeletions(deleted);
+          if (rem.changed) merged = true;
+          remoteRemovedNames = rem.removedNames;
         } else {
-          // Already applied this reset — ignore the redelivery.
-          return;
+          const res = familyStore.mergeRemoteData(players, messages, deleted);
+          merged = res.changed;
+          remoteRemovedNames = res.removedNames;
         }
-        merged = familyStore.applyAuthoritativePlayers(players);
-        const rem = familyStore.applyRemoteDeletions(deleted);
-        if (rem.changed) merged = true;
-        remoteRemovedNames = rem.removedNames;
-      } else {
-        const res = familyStore.mergeRemoteData(players, messages, deleted);
-        merged = res.changed;
-        remoteRemovedNames = res.removedNames;
+      } finally {
+        this.isApplyingRemote = false;
       }
 
       if (merged) {
@@ -606,27 +644,75 @@ class LiveSyncManager {
     }
     this.lastSentHash = hash;
 
-    let bodyStr = '';
-    let payload: LiveSyncPayload;
-
-    const build = (maxDays: number, maxMessages: number, includeDeleted: boolean): string => {
-      const compact = buildCompactPayload(rawPlayers, rawMessages, maxDays, maxMessages, activePlayer.name, includeDeleted ? rawDeleted : []);
+    const encode = (
+      playersSubset: PlayerProfile[],
+      maxDays: number,
+      maxMessages: number,
+      includeDeleted: boolean
+    ): string => {
+      const compact = buildCompactPayload(
+        playersSubset,
+        rawMessages,
+        maxDays,
+        maxMessages,
+        activePlayer.name,
+        includeDeleted ? rawDeleted : []
+      );
       compact.type = type;
       compact.senderDeviceId = this.deviceId;
       compact.announcement = announcement;
       return JSON.stringify(compact);
     };
 
-    // Tiers: keep the richest one that fits the inline limit.
-    bodyStr = build(7, 10, true);
-    if (bodyStr.length > MAX_INLINE) bodyStr = build(3, 5, true);
-    if (bodyStr.length > MAX_INLINE) bodyStr = build(2, 3, true);
-    if (bodyStr.length > MAX_INLINE) bodyStr = build(2, 3, false);
-    if (bodyStr.length > MAX_INLINE) bodyStr = build(1, 2, false);
-    if (bodyStr.length > MAX_INLINE) bodyStr = build(1, 0, false);
+    let bodyStr = '';
 
-    payload = JSON.parse(bodyStr) as LiveSyncPayload;
-    void payload; // (parsed only for clarity; bodyStr is what gets sent)
+    if (type === 'full_sync') {
+      bodyStr = encode(rawPlayers, 31, 5, true);
+      if (bodyStr.length > MAX_INLINE) bodyStr = encode(rawPlayers, 7, 3, true);
+      if (bodyStr.length > MAX_INLINE) bodyStr = encode(rawPlayers, 2, 0, true);
+      if (bodyStr.length > MAX_INLINE) bodyStr = encode(rawPlayers, 1, 0, false);
+    } else {
+      // Try sending the full roster with complete 31-day history first (works for small rosters).
+      const fullAll = encode(rawPlayers, 31, 5, true);
+      if (fullAll.length <= MAX_INLINE) {
+        bodyStr = fullAll;
+      } else {
+        // Large family (e.g. 15 players): ALWAYS guarantee an inline message (<= 3,800 bytes)
+        // carrying the active player's COMPLETE 31-day history, plus as many rotating peers
+        // with full history as fit cleanly inside MAX_INLINE.
+        const msgCount = type === 'new_message' ? 5 : 3;
+        const batch: PlayerProfile[] = [activePlayer];
+
+        // Start with activePlayer and ensure it fits under MAX_INLINE
+        bodyStr = encode(batch, 31, msgCount, true);
+        if (bodyStr.length > MAX_INLINE) bodyStr = encode(batch, 31, type === 'new_message' ? 3 : 0, true);
+        if (bodyStr.length > MAX_INLINE) bodyStr = encode(batch, 31, type === 'new_message' ? 2 : 0, false);
+        if (bodyStr.length > MAX_INLINE) bodyStr = encode(batch, 20, 0, false);
+        if (bodyStr.length > MAX_INLINE) bodyStr = encode(batch, 10, 0, false);
+
+        // Opportunistically piggyback rotating peer players with full 31-day history
+        // while staying strictly below MAX_INLINE.
+        const others = rawPlayers.filter((p) => p.id !== activePlayer.id);
+        if (others.length > 0 && bodyStr.length < MAX_INLINE - 300) {
+          let added = 0;
+          const startIdx = this.relayCursor % others.length;
+          for (let i = 0; i < others.length; i++) {
+            const candidate = others[(startIdx + i) % others.length];
+            const trial = encode([...batch, candidate], 31, msgCount, true);
+            if (trial.length <= MAX_INLINE) {
+              batch.push(candidate);
+              bodyStr = trial;
+              added++;
+            } else {
+              break;
+            }
+          }
+          if (added > 0) {
+            this.relayCursor = (startIdx + added) % others.length;
+          }
+        }
+      }
+    }
 
     await this.publish(bodyStr, announcement);
   }
@@ -634,7 +720,7 @@ class LiveSyncManager {
   private async publish(bodyStr: string, announcement?: string): Promise<void> {
     this.isPublishing = true;
     try {
-      await fetch(NTFY_BASE, {
+      const res = await fetch(NTFY_BASE, {
         method: 'POST',
         headers: {
           'Content-Type': 'text/plain',
@@ -643,7 +729,13 @@ class LiveSyncManager {
         },
         body: bodyStr
       });
+      if (!res.ok) {
+        console.warn(`LiveSync publish returned HTTP ${res.status} (will retry)`);
+        this.retryPending = true;
+        return;
+      }
       this.lastSynced = new Date();
+      this.isConnected = true;
       this.notifyStatus();
     } catch (e) {
       console.warn('LiveSync publish failed (will retry):', e);

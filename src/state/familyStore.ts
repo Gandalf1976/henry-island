@@ -1241,6 +1241,19 @@ class FamilyStore {
                   localDay.adventChallengePoints = remoteDay.adventChallengePoints;
                   changed = true;
                 }
+                // Ensure totalDayScore is at least the sum of individual game scores merged for this day
+                const summedGames =
+                  (localDay.wordleScore || 0) +
+                  (localDay.lakeScore || 0) +
+                  (localDay.quizScore || 0) +
+                  (localDay.wordLadderScore || 0) +
+                  (localDay.target24Score || 0) +
+                  (localDay.scavengerScore || 0) +
+                  (localDay.adventChallengePoints || 0);
+                if (summedGames > (localDay.totalDayScore || 0)) {
+                  localDay.totalDayScore = summedGames;
+                  changed = true;
+                }
               }
             }
           }
@@ -1249,7 +1262,8 @@ class FamilyStore {
     }
 
     // Clean up untouched default template placeholders that don't exist remotely
-    if (Array.isArray(remotePlayers) && remotePlayers.length > 0) {
+    // (only when receiving multi-player snapshots so single-player updates don't prematurely strip)
+    if (Array.isArray(remotePlayers) && remotePlayers.length >= 2) {
       const remoteIds = new Set(remotePlayers.map(p => p.id));
       const lockedId = this.getLockedPlayerId();
       const beforeCount = this.players.length;
