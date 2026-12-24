@@ -117,7 +117,8 @@ class FamilyStore {
       if (rawDeleted) {
         const parsedDeleted = JSON.parse(rawDeleted);
         if (Array.isArray(parsedDeleted)) {
-          this.deletedPlayers = parsedDeleted.filter((d) => d && typeof d.id === 'string');
+          // Never allow 'player_1' (Dad / host account) to remain tombstoned
+          this.deletedPlayers = parsedDeleted.filter((d) => d && typeof d.id === 'string' && d.id !== 'player_1');
         }
       }
     } catch (e) {
@@ -376,6 +377,11 @@ class FamilyStore {
     let changed = false;
     for (const id of ids) {
       if (!id || typeof id !== 'string') continue;
+      // Protect the host 'Dad' account (player_1 or named Dad) from remote deletion tombstones
+      const existing = this.players.find(p => p.id === id);
+      if (id === 'player_1' || (existing && existing.name.trim().toLowerCase() === 'dad')) {
+        continue;
+      }
       const idx = this.players.findIndex(p => p.id === id);
       const present = idx !== -1;
       // Tombstone players we drop — or that aren't here (so they never get
@@ -1097,10 +1103,16 @@ class FamilyStore {
     // 1. Merge players
     if (Array.isArray(remotePlayers) && remotePlayers.length > 0) {
       for (const remoteP of remotePlayers) {
-        const localP = this.players.find(p => p.id === remoteP.id);
+        const remoteNameKey = (remoteP.name || '').trim().toLowerCase();
+        const isDadRemote = remoteP.id === 'player_1' || remoteNameKey === 'dad';
+        // Match by exact ID first; fallback to exact case-insensitive name so
+        // accounts like "Dad" whose ID drifted between devices still merge seamlessly!
+        const localP =
+          this.players.find(p => p.id === remoteP.id) ||
+          (remoteNameKey ? this.players.find(p => p.name.trim().toLowerCase() === remoteNameKey) : undefined);
         if (!localP) {
-          // Deleted on another device? The tombstone wins — never resurrect.
-          if (remoteP.id && this.deletedPlayers.some(d => d.id === remoteP.id)) {
+          // Deleted on another device? The tombstone wins — never resurrect (except Dad!).
+          if (!isDadRemote && remoteP.id && this.deletedPlayers.some(d => d.id === remoteP.id)) {
             continue;
           }
           // New player from another device!

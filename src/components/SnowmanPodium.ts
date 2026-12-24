@@ -1,17 +1,34 @@
 import { AVATAR_ROSTER } from '../data/avatars';
 import { familyStore } from '../state/familyStore';
 import { soundAudio } from '../utils/audio';
+import { liveSyncManager } from '../utils/liveSync';
 import { drawSnowman } from '../utils/snowmanRenderer';
 import { PreviousDayWinnersModal } from './PreviousDayWinnersModal';
 
 export class SnowmanPodiumModal {
   private container: HTMLElement;
   private onCloseCallback: () => void;
+  private unsubscribeStore?: () => void;
+  private syncMessage: string = '';
+  private isSyncing: boolean = false;
 
   constructor(container: HTMLElement, onClose: () => void) {
     this.container = container;
     this.onCloseCallback = onClose;
+    this.unsubscribeStore = familyStore.subscribe(() => {
+      if (this.container.querySelector('#podium-stage-canvas')) {
+        this.render();
+      }
+    });
     this.render();
+  }
+
+  private close(): void {
+    if (this.unsubscribeStore) {
+      this.unsubscribeStore();
+      this.unsubscribeStore = undefined;
+    }
+    this.onCloseCallback();
   }
 
   public render(): void {
@@ -43,9 +60,14 @@ export class SnowmanPodiumModal {
 
           <!-- Full Family Roster Scoreboard -->
           <div class="w-full">
-            <div class="flex justify-between items-center mb-2 px-1">
-              <h4 class="font-extrabold text-xs uppercase tracking-wider text-slate-400">All Family Members</h4>
-              <span class="text-[11px] text-emerald-400 font-semibold">Live Real-time Sync 🟢</span>
+            <div class="flex justify-between items-center mb-2 px-1 gap-2 flex-wrap">
+              <h4 class="font-extrabold text-xs uppercase tracking-wider text-slate-400">All Family Members (${leaderboard.length})</h4>
+              <div class="flex items-center gap-2">
+                <span class="text-[11px] text-emerald-400 font-semibold">${this.syncMessage || 'Live Sync 🟢'}</span>
+                <button id="podium-sync-now-btn" ${this.isSyncing ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg bg-sky-600/80 hover:bg-sky-500 disabled:opacity-50 text-white text-[11px] font-bold transition cursor-pointer">
+                  ${this.isSyncing ? '⏳ Syncing...' : '🔄 Sync Family'}
+                </button>
+              </div>
             </div>
             
             <div class="space-y-2 max-h-56 overflow-y-auto pr-1">
@@ -173,19 +195,36 @@ export class SnowmanPodiumModal {
       soundAudio.playButtonClick();
       new PreviousDayWinnersModal(
         this.container,
-        () => this.onCloseCallback(),
+        () => this.close(),
         () => this.render()
       );
     });
 
+    this.container.querySelector('#podium-sync-now-btn')?.addEventListener('click', async () => {
+      if (this.isSyncing) return;
+      soundAudio.playButtonClick();
+      this.isSyncing = true;
+      this.syncMessage = 'Syncing Dec 1–24...';
+      this.render();
+      try {
+        const res = await liveSyncManager.syncNow();
+        this.syncMessage = `✅ Synced (${res.syncedPlayers} pushed)`;
+      } catch {
+        this.syncMessage = '⚠️ Retry sync';
+      } finally {
+        this.isSyncing = false;
+        this.render();
+      }
+    });
+
     this.container.querySelector('#close-podium-btn')?.addEventListener('click', () => {
       soundAudio.playButtonClick();
-      this.onCloseCallback();
+      this.close();
     });
 
     this.container.querySelector('#podium-dismiss-btn')?.addEventListener('click', () => {
       soundAudio.playButtonClick();
-      this.onCloseCallback();
+      this.close();
     });
   }
 }

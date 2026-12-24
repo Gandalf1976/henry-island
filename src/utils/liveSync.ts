@@ -44,7 +44,7 @@ const GAME_ORDER: GameType[] = ['wordle', 'lake', 'quiz', 'wordLadder', 'target2
 const SCAVENGER_ORDER = ['item_bell', 'item_cookie', 'item_gift', 'item_scarf', 'item_star'];
 
 export interface LiveSyncPayload {
-  type: 'score_update' | 'new_message' | 'player_update' | 'full_sync' | 'game_reset';
+  type: 'score_update' | 'new_message' | 'player_update' | 'full_sync' | 'game_reset' | 'sync_request';
   senderDeviceId: string;
   senderName: string;
   timestamp: number;
@@ -388,10 +388,113 @@ class LiveSyncManager {
     });
   }
 
-  /** Manual sync trigger: pulls full cache and publishes active player's full history. */
-  public async syncNow(): Promise<void> {
+  /**
+   * Manual sync trigger:
+   * 1. Pulls full cache (since=all) from ntfy.sh
+   * 2. Sends a lightweight sync_request so any other open devices reply with their scores
+   * 3. Broadcasts every active player known locally in <3.8KB inline chunks (full 31-day history)
+   */
+  public async syncNow(): Promise<{ syncedPlayers: number }> {
     await this.pullInitialState(true);
-    await this.broadcastState('score_update', undefined, { force: true });
+    await this.sendSyncRequest();
+    const count = await this.broadcastFullFamilyChunked();
+    return { syncedPlayers: count };
+  }
+
+  private async sendSyncRequest(): Promise<void> {
+    const active = familyStore.getActivePlayer();
+    const req: LiveSyncPayload = {
+      enc: 3,
+      type: 'sync_request',
+      senderDeviceId: this.deviceId,
+      senderName: active.name,
+      timestamp: Date.now()
+    };
+    try {
+      await fetch(NTFY_BASE, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain',
+          Title: `Henry Island Sync Request: ${active.name}`,
+          Tags: 'arrows_counterclockwise'
+        },
+        body: JSON.stringify(req)
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * Broadcasts every player with activity in separate <= 3,800-byte inline messages
+   * (carrying full 31-day Dec 1–25 history) with gentle staggering to stay under ntfy limits.
+   */
+  public async broadcastFullFamilyChunked(): Promise<number> {
+    const rawPlayers = familyStore.getPlayers();
+    const rawMessages = familyStore.getMessages();
+    const rawDeleted = familyStore.getSyncableDeletedIds();
+    const active = familyStore.getActivePlayer();
+
+    // Prioritize active player first, then all players with any recorded scores/history
+    const toSend = [
+      active,
+      ...rawPlayers.filter(
+        (p) =>
+          p.id !== active.id &&
+          ((p.totalScore || 0) > 0 || (p.history && Object.keys(p.history).length > 0))
+      )
+    ];
+
+    let sent = 0;
+    for (let i = 0; i < toSend.length; i++) {
+      const player = toSend[i];
+      const includeMsgs = i === 0 ? 3 : 0;
+      const includeDel = i === 0;
+      const buildOne = (days: number, msgs: number, del: boolean) => {
+        const compact = buildCompactPayload(
+          [player],
+          rawMessages,
+          days,
+          msgs,
+          active.name,
+          del ? rawDeleted : []
+        );
+        compact.type = 'score_update';
+        compact.senderDeviceId = this.deviceId;
+        return JSON.stringify(compact);
+      };
+
+      let body = buildOne(31, includeMsgs, includeDel);
+      if (body.length > MAX_INLINE) body = buildOne(31, 0, false);
+      if (body.length > MAX_INLINE) body = buildOne(24, 0, false);
+      if (body.length > MAX_INLINE) body = buildOne(14, 0, false);
+
+      try {
+        const res = await fetch(NTFY_BASE, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'text/plain',
+            Title: `Henry Island: ${player.name}`,
+            Tags: 'island,christmas'
+          },
+          body
+        });
+        if (res.ok) {
+          sent++;
+          this.lastSynced = new Date();
+          this.isConnected = true;
+        }
+      } catch {
+        // continue with remaining players
+      }
+
+      if (i < toSend.length - 1) {
+        await new Promise((r) => setTimeout(r, 450));
+      }
+    }
+
+    this.notifyStatus();
+    return sent;
   }
 
   public subscribeStatus(fn: (status: { isConnected: boolean; lastSynced: Date | null }) => void): () => void {
@@ -518,6 +621,18 @@ class LiveSyncManager {
 
       if (!payload || payload.senderDeviceId === this.deviceId) {
         // Skip self-broadcasts
+        return;
+      }
+
+      // Another device requested a full sync — reply with our active player's full history
+      // (jittered 0.5–2.5s so multiple devices don't collide, and only respond to live requests).
+      if (payload.type === 'sync_request') {
+        if (triggerSound && Date.now() - (payload.timestamp || 0) < 60_000) {
+          const jitter = 500 + Math.floor(Math.random() * 2000);
+          window.setTimeout(() => {
+            this.broadcastState('score_update', undefined, { force: true });
+          }, jitter);
+        }
         return;
       }
 
